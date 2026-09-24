@@ -1,0 +1,36 @@
+[package]
+name = "jevwiki"
+version = "0.1.0"
+edition = "2024"
+description = "Compile a folder of documents into a judgment-tagged, evidence-first wiki for agents — served over MCP"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/xingchuan0105/JevWiKi"
+readme = "README.md"
+keywords = ["mcp", "rag", "retrieval", "faceted-search", "agents"]
+categories = ["text-processing", "database"]
+
+[lib]
+name = "jevwiki"
+path = "src/lib.rs"
+
+[[bin]]
+name = "jevwiki"
+path = "src/main.rs"
+
+[dependencies]
+rmcp = { version = "3.4.0", features = ["server", "transport-io", "macros"] }
+rusqlite = { version = "0.40.2", features = ["bundled"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+tokio = { version = "1", features = ["full"] }
+clap = { version = "4", features = ["derive"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+schemars = { version = "1" }
+sha2 = "0.10"
+regex = "1"
+anyhow = "1"
+thiserror = "2"
+futures = "0.3.34"
+
+[dev-dependencies]
+tempfile = "3.27.0"

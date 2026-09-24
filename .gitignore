@@ -1,0 +1,13 @@
+.env
+.eval/
+data/
+scripts/
+fixtures/
+tests/test_anchors.py
+__pycache__/
+*.pyc
+
+
+# Added by cargo
+
+/target
