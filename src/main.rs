@@ -2,7 +2,7 @@
 //! Spec: docs/jevwiki-mcp.md.
 use anyhow::Result;
 use clap::{Parser, Subcommand};
-use jevwiki::{compiler, jev, load_env, mcp, navigate, store};
+use jevwiki::{compiler, facets, jev, load_env, mcp, navigate, store};
 use std::path::PathBuf;
 
 #[derive(Parser)]
@@ -20,6 +20,9 @@ struct RootArgs {
     /// store 路径（默认 <root>/.jevwiki/wiki.sqlite，或 JEVWIKI_DB）
     #[arg(long)]
     db: Option<PathBuf>,
+    /// 分面体系文件（默认内嵌 default；或 JEVWIKI_TAXONOMY）
+    #[arg(long)]
+    taxonomy: Option<PathBuf>,
 }
 
 impl RootArgs {
@@ -28,6 +31,17 @@ impl RootArgs {
             .clone()
             .or_else(|| std::env::var("JEVWIKI_DB").ok().map(PathBuf::from))
             .unwrap_or_else(|| compiler::default_db(&self.root))
+    }
+
+    fn taxonomy(&self) -> Result<facets::Taxonomy> {
+        match self
+            .taxonomy
+            .clone()
+            .or_else(|| std::env::var("JEVWIKI_TAXONOMY").ok().map(PathBuf::from))
+        {
+            Some(p) => facets::Taxonomy::load(&p),
+            None => Ok(facets::Taxonomy::default()),
+        }
     }
 }
 
@@ -109,6 +123,21 @@ enum Cmd {
     },
 }
 
+/// 查询侧体系必须与 store 构建时一致——facet 行随体系语义。
+fn check_taxonomy(con: &rusqlite::Connection, tax: &facets::Taxonomy) -> Result<()> {
+    let stored: Option<String> = con
+        .query_row("SELECT v FROM kv WHERE k='taxonomy'", [], |r| r.get(0))
+        .ok();
+    if let Some(t) = stored {
+        anyhow::ensure!(
+            t == tax.id(),
+            "store built with taxonomy {t}, got {} — pass the built taxonomy or rebuild",
+            tax.id()
+        );
+    }
+    Ok(())
+}
+
 fn print_v(v: serde_json::Value) {
     if let Some(s) = v.as_str() {
         println!("{s}");
@@ -128,6 +157,7 @@ async fn main() -> Result<()> {
                 workers,
                 through: compiler::Stage::parse(&through)?,
                 chunk_max,
+                taxonomy: root.taxonomy()?,
             };
             // TYPESAFE_API_KEY 必备于 facet 阶段（spec §凭据必备）；
             // 机械层阶段（--through ingest|chunk）不校验
@@ -141,8 +171,10 @@ async fn main() -> Result<()> {
         }
         Cmd::Serve { root } => {
             let key = load_env(&root.root)?; // 启动必备，不设降级面
+            let tax = root.taxonomy()?;
             let db = root.db();
             let con = store::open_store_ro(&db)?;
+            check_taxonomy(&con, &tax)?;
             let stored_fp: Option<String> = con
                 .query_row("SELECT v FROM kv WHERE k='corpus_fp'", [], |r| r.get(0))
                 .ok();
@@ -154,14 +186,16 @@ async fn main() -> Result<()> {
                 eprintln!("[jevwiki] docs tree changed since last build — stale=true");
             }
             let wiki_dir = db.parent().unwrap_or(&root.root).to_path_buf();
-            mcp::serve(mcp::WikiServer::new(con, key, stale, wiki_dir)).await
+            mcp::serve(mcp::WikiServer::new(con, key, stale, wiki_dir, tax)).await
         }
         Cmd::Route { root, question, theta, limit } => {
             let key = load_env(&root.root)?;
+            let tax = root.taxonomy()?;
             let con = store::open_store_ro(&root.db())?;
+            check_taxonomy(&con, &tax)?;
             let jev = jev::HttpJev::new(key);
-            let qprobs = navigate::route_query_probs(&jev, &question).await?;
-            print_v(navigate::route_score(&con, &question, &qprobs, theta, limit)?);
+            let qprobs = navigate::route_query_probs(&jev, &question, &tax).await?;
+            print_v(navigate::route_score(&con, &question, &qprobs, theta, limit, &tax)?);
             Ok(())
         }
         Cmd::Facet { root, axis_label, theta, limit } => {

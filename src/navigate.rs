@@ -160,18 +160,20 @@ fn titles_map(con: &Connection) -> Result<Map<String, Value>> {
     Ok(m)
 }
 
-/// Query-side six-axis tagging — expected-answer wording. Async part.
+/// Query-side facet tagging — expected-answer wording. Async part.
+/// Label scheme comes from `tax` (must equal the store's built taxonomy).
 pub async fn route_query_probs(
     jev: &dyn Jev,
     question: &str,
+    tax: &facets::Taxonomy,
 ) -> Result<std::collections::BTreeMap<String, f64>> {
-    let questions = facets::route_questions();
+    let questions = tax.route_questions();
     let state = json!({
         "question": question,
-        "scheme": "The labels form a closed six-axis facet scheme \
+        "scheme": format!("The labels form a closed {}-axis facet scheme \
                    covering the whole corpus; judge each label \
                    independently — an axis may legitimately have \
-                   no label."
+                   no label.", tax.axes().count())
     });
     let resp = jev.call(&state, &questions).await?;
     Ok(noul_probs(&resp, &questions).into_iter().collect())
@@ -184,16 +186,16 @@ pub fn route_score(
     qprobs: &std::collections::BTreeMap<String, f64>,
     theta: f64,
     limit: i64,
+    tax: &facets::Taxonomy,
 ) -> Result<Value> {
     let mut cons = Map::new();
-    for (ax, labs) in facets::FACETS {
-        let hit: Vec<&str> = labs
-            .iter()
-            .map(|(l, _)| *l)
+    for ax in tax.axes() {
+        let hit: Vec<&str> = tax
+            .labels_of(ax)
             .filter(|l| qprobs.get(&format!("{ax}:{l}")).copied().unwrap_or(0.0) >= theta)
             .collect();
         if !hit.is_empty() {
-            cons.insert((*ax).into(), json!(hit));
+            cons.insert(ax.into(), json!(hit));
         }
     }
     let fired: Vec<&String> =

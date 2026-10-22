@@ -1,0 +1,70 @@
+{
+  "name": "default",
+  "version": 1,
+  "axes": [
+    {
+      "name": "subject",
+      "labels": [
+        { "label": "person", "description": "a specific individual person" },
+        { "label": "organization", "description": "a team, company, institution, or group" },
+        { "label": "place", "description": "a location or geographic entity" },
+        { "label": "work", "description": "a creative work (book, film, album, game)" },
+        { "label": "event", "description": "a specific named event or competition" }
+      ]
+    },
+    {
+      "name": "domain",
+      "labels": [
+        { "label": "politics", "description": "government, law, policy, international affairs" },
+        { "label": "sports", "description": "sports, games, competitions, athletes" },
+        { "label": "arts", "description": "arts, entertainment, culture" },
+        { "label": "science", "description": "science, technology, nature" },
+        { "label": "history", "description": "historical events, periods, figures" },
+        { "label": "business", "description": "economy, commerce, companies, finance" },
+        { "label": "health", "description": "medicine, health, living things" },
+        { "label": "media", "description": "news media, journalism, publishing" },
+        { "label": "religion", "description": "religion, belief, mythology" }
+      ]
+    },
+    {
+      "name": "form",
+      "labels": [
+        { "label": "narrative", "description": "a story or account of events told in prose" },
+        { "label": "record", "description": "structured data: results table, roster, stats, list" },
+        { "label": "commentary", "description": "opinion, analysis, or evaluation" },
+        { "label": "news", "description": "a news report of a recent event" },
+        { "label": "reference", "description": "an encyclopedia-style reference entry" },
+        { "label": "guide", "description": "instructions, how-to, or curated overview" }
+      ]
+    },
+    {
+      "name": "time",
+      "labels": [
+        { "label": "point", "description": "centers on a single dated event" },
+        { "label": "span", "description": "covers a delimited period or era" },
+        { "label": "series", "description": "one installment in a recurring series" },
+        { "label": "lifespan", "description": "follows a person or entity across a lifetime" }
+      ]
+    },
+    {
+      "name": "space",
+      "labels": [
+        { "label": "local", "description": "a city or small area" },
+        { "label": "regional", "description": "a region or province within a country" },
+        { "label": "national", "description": "one country" },
+        { "label": "international", "description": "several countries or a defined international circuit" },
+        { "label": "global", "description": "worldwide scope" }
+      ]
+    },
+    {
+      "name": "relation",
+      "labels": [
+        { "label": "enumeration", "description": "lists members, results, or ranked entries" },
+        { "label": "comparison", "description": "contrasts two or more things" },
+        { "label": "lineage", "description": "succession, descent, or membership-in-a-line" },
+        { "label": "transaction", "description": "exchanges, deals, or interactions" },
+        { "label": "contest", "description": "competition, rivalry, or opposition" }
+      ]
+    }
+  ]
+}

@@ -3,7 +3,7 @@
 //! ledger verbatim, tool surface). Spec: docs/jevwiki-mcp.md §锚点.
 use jevwiki::chunker::{self, chunk_body, title_of};
 use jevwiki::compiler::{self, BuildOpts, Stage};
-use jevwiki::facets::{self, FACETS};
+use jevwiki::facets::{self, Taxonomy};
 use jevwiki::jev::MockJev;
 use jevwiki::session::Session;
 use jevwiki::store;
@@ -44,7 +44,7 @@ fn seed_facets(con: &Connection) {
         )
         .unwrap();
     }
-    for (ax, lab, desc) in facets::labels() {
+    for (ax, lab, desc) in Taxonomy::default().labels() {
         con.execute("INSERT OR IGNORE INTO facet_labels VALUES(?,?,?)",
                     [ax, lab, desc])
             .unwrap();
@@ -90,7 +90,7 @@ fn test_wiki_facet_edges() {
              AND dst='x:subject'",
             [], |r| r.get(0))
         .unwrap();
-    assert_eq!(n as usize, FACETS.iter().find(|(a, _)| *a == "subject").unwrap().1.len());
+    assert_eq!(n as usize, Taxonomy::default().labels_of("subject").count());
     assert!(con
         .query_row("SELECT 1 FROM pages WHERE page_id='f:domain:sports'",
                    [], |_| Ok(()))
@@ -112,14 +112,15 @@ fn test_wiki_facet_threshold() {
     .into_iter()
     .map(|(k, p)| (k.to_string(), p))
     .collect();
-    let sig = facets::facet_signature(&probs, 0.5);
+    let tax = Taxonomy::default();
+    let sig = tax.facet_signature(&probs, 0.5);
     let d: std::collections::HashMap<_, _> = sig.into_iter().collect();
     assert_eq!(d["subject"], vec!["event", "person"]);
     assert_eq!(d["domain"], vec!["arts"]);
     assert!(d["time"].is_empty()); // absent axis legal
     assert_eq!(d.len(), 6);
     let sig7: std::collections::HashMap<_, _> =
-        facets::facet_signature(&probs, 0.7).into_iter().collect();
+        tax.facet_signature(&probs, 0.7).into_iter().collect();
     assert_eq!(sig7["subject"], vec!["person"]);
 }
 
@@ -177,6 +178,7 @@ async fn test_doc_id_tree() {
         workers: 1,
         through: Stage::Chunk,
         chunk_max: facets::CHUNK_MAX,
+        taxonomy: Taxonomy::default(),
     };
     compiler::build(&opts, &MockJev(Arc::new(|_| 0.9)))
         .await
@@ -214,6 +216,7 @@ async fn test_incremental_sha() {
         workers: 4,
         through: Stage::Facet,
         chunk_max: cm,
+        taxonomy: Taxonomy::default(),
     };
     let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     // MockJev: p=0.9 on subject:person, 0.1 elsewhere; counts calls
@@ -282,6 +285,7 @@ async fn test_chunk_max_param() {
         workers: 1,
         through: Stage::Chunk,
         chunk_max: 64,
+        taxonomy: Taxonomy::default(),
     };
     compiler::build(&opts, &MockJev(Arc::new(|_| 0.5))).await.unwrap();
     let con = store::open_store(&opts.db).unwrap();
@@ -326,6 +330,67 @@ fn test_ledger_verbatim() {
              "evidence": [{"eid": "e1", "quote": "saw contact on lap one"}]}]}))
         .unwrap();
     assert!(ok.contains("contact"), "{ok}");
+}
+
+/// Taxonomy 参数化：外部体系文件驱动 noul 数与 kv 记录；
+/// 换体系对既有 store 拒建（chunk_facet 行随体系语义）。
+#[tokio::test]
+async fn test_taxonomy_parameterized() {
+    let td = tmpdir();
+    let root = td.path().join("docs");
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::write(root.join("d.md"), &"段".repeat(200)).unwrap();
+
+    let mini_path = td.path().join("mini.json");
+    std::fs::write(&mini_path, r#"{
+        "name": "mini", "version": 9,
+        "axes": [
+            {"name": "kind", "labels": [
+                {"label": "alpha", "description": "the a kind"},
+                {"label": "beta", "description": "the b kind"}]},
+            {"name": "scope", "labels": [
+                {"label": "tiny", "description": "small scope"}]}
+        ]
+    }"#).unwrap();
+    let mini = Taxonomy::load(&mini_path).unwrap();
+    assert_eq!(mini.id(), "mini@v9");
+    assert_eq!(mini.n_labels(), 3);
+    assert_eq!(mini.facet_questions().len(), 3);
+
+    // 畸形体系：重复 axis:label 对 → 拒载（防签名前缀混轴烙进 store）
+    let dup_path = td.path().join("dup.json");
+    std::fs::write(&dup_path, r#"{"name":"dup","version":1,"axes":[
+        {"name":"a","labels":[{"label":"x","description":"d"}]},
+        {"name":"a","labels":[{"label":"x","description":"d"}]}]}"#).unwrap();
+    assert!(Taxonomy::load(&dup_path).is_err());
+
+    let opts = BuildOpts {
+        root: root.clone(),
+        db: td.path().join("s.sqlite"),
+        workers: 1,
+        through: Stage::Facet,
+        chunk_max: facets::CHUNK_MAX,
+        taxonomy: mini,
+    };
+    compiler::build(&opts, &MockJev(Arc::new(|_| 0.8)))
+        .await
+        .unwrap();
+    let con = store::open_store_ro(&opts.db).unwrap();
+    let kv: String = con
+        .query_row("SELECT v FROM kv WHERE k='taxonomy'", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(kv, "mini@v9");
+    let n: i64 = con
+        .query_row("SELECT COUNT(*) FROM chunk_facet", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(n, 3); // 1 chunk × 3 labels（n_labels 取代历史硬编码 34）
+
+    // 换体系构建同一 store → 拒（须清库重建）
+    let opts2 = BuildOpts { taxonomy: Taxonomy::default(), ..opts };
+    let err = compiler::build(&opts2, &MockJev(Arc::new(|_| 0.5)))
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("taxonomy changed"), "{err}");
 }
 
 #[test]

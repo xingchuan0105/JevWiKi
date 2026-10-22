@@ -1,6 +1,7 @@
 .env
 .eval/
-data/
+data/*
+!data/facets/
 scripts/
 fixtures/
 tests/test_anchors.py

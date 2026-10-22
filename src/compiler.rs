@@ -40,6 +40,7 @@ pub struct BuildOpts {
     pub workers: usize,
     pub through: Stage,
     pub chunk_max: usize,
+    pub taxonomy: facets::Taxonomy,
 }
 
 pub fn default_db(root: &Path) -> PathBuf {
@@ -134,7 +135,7 @@ pub async fn build(opts: &BuildOpts, jev: &dyn Jev) -> Result<()> {
         return Ok(());
     }
 
-    facet(&con, jev, opts.workers).await?;
+    facet(&con, jev, opts.workers, &opts.taxonomy).await?;
     if opts.through == Stage::Facet {
         return Ok(());
     }
@@ -143,7 +144,7 @@ pub async fn build(opts: &BuildOpts, jev: &dyn Jev) -> Result<()> {
         return Ok(());
     }
     render_index(&con, &wiki_dir)?;
-    report(&con)?;
+    report(&con, &opts.taxonomy)?;
     let fails: i64 =
         con.query_row("SELECT COUNT(*) FROM failures", [], |r| r.get(0))?;
     log_line(&wiki_dir, &format!("compile | {} docs, {fails} failures", files.len()));
@@ -193,11 +194,26 @@ fn rechunk(con: &Connection, f: &DocFile, chunk_max: usize) -> Result<usize> {
     Ok(spans.len())
 }
 
-/// Six-axis noul labeling: one Jev call per pending chunk
+/// Facet noul labeling: one Jev call per pending chunk
 /// (facet_sha NULL or stale). Raw distribution stored unthresholded;
 /// doc_facet recomputed as MAX aggregate afterwards.
-async fn facet(con: &Connection, jev: &dyn Jev, workers: usize) -> Result<()> {
-    for (ax, lab, desc) in facets::labels() {
+/// Label set comes from `tax` — noul count = tax.n_labels().
+async fn facet(con: &Connection, jev: &dyn Jev, workers: usize, tax: &facets::Taxonomy) -> Result<()> {
+    // 体系一致性守卫：facet 行随体系语义，换体系必须清库重建，
+    // 不许与既有判定混存。
+    let stored: Option<String> = con
+        .query_row("SELECT v FROM kv WHERE k='taxonomy'", [], |r| r.get(0))
+        .ok();
+    match stored.as_deref() {
+        Some(t) if t != tax.id() => anyhow::bail!(
+            "taxonomy changed {t} → {}: chunk_facet rows are taxonomy-bound; \
+             rebuild the store or pass the built taxonomy",
+            tax.id()
+        ),
+        _ => {}
+    }
+    con.execute("INSERT OR REPLACE INTO kv VALUES('taxonomy',?)", [tax.id()])?;
+    for (ax, lab, desc) in tax.labels() {
         con.execute(
             "INSERT OR IGNORE INTO facet_labels VALUES(?,?,?)",
             [ax, lab, desc],
@@ -217,15 +233,17 @@ async fn facet(con: &Connection, jev: &dyn Jev, workers: usize) -> Result<()> {
         .collect::<Result<_, _>>()?;
     let mut packs = Vec::new();
     {
-        // pending = fewer than 34 rows under the chunk's CURRENT sha —
+        // pending = fewer than n_labels rows under the chunk's CURRENT sha —
         // position-reused chunk_ids with moved content re-judge;
         // unchanged paragraphs keep their prior rows.
-        let mut q = con.prepare(
+        let mut q = con.prepare(&format!(
             "SELECT c.chunk_id, c.doc_id, c.seq, c.offset, c.len, d.title, d2.body, c.sha \
              FROM chunks c JOIN docs d ON d.doc_id=c.doc_id \
              JOIN documents d2 ON d2.doc_id=c.doc_id \
              WHERE (SELECT COUNT(*) FROM chunk_facet f \
-                    WHERE f.chunk_id=c.chunk_id AND f.sha=c.sha) < 34")?;
+                    WHERE f.chunk_id=c.chunk_id AND f.sha=c.sha) < {}",
+            tax.n_labels()
+        ))?;
         let rows = q.query_map([], |r| {
             Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?,
                 r.get::<_, i64>(2)?, r.get::<_, i64>(3)?,
@@ -248,7 +266,7 @@ async fn facet(con: &Connection, jev: &dyn Jev, workers: usize) -> Result<()> {
     }
     println!("[facet] {} chunks pending", packs.len());
 
-    let questions = std::sync::Arc::new(facets::facet_questions());
+    let questions = std::sync::Arc::new(tax.facet_questions());
     let mut stream = stream::iter(packs.into_iter().map(|p| {
         let questions = questions.clone();
         async move {
@@ -309,7 +327,7 @@ async fn facet(con: &Connection, jev: &dyn Jev, workers: usize) -> Result<()> {
     let cov: Vec<String> = {
         let mut q = con.prepare(
             "SELECT COUNT(DISTINCT doc_id) FROM doc_facet WHERE axis=? AND p>=0.7")?;
-        facets::axes()
+        tax.axes()
             .map(|ax| {
                 let n: i64 =
                     q.query_row([ax], |r| r.get(0)).unwrap_or(0);
@@ -422,8 +440,13 @@ pub fn pages(con: &Connection) -> Result<()> {
         }
     }
 
-    // x: axis pages
-    for ax in facets::axes() {
+    // x: axis pages — 轴集取库内 facet_labels（与已建数据自洽，
+    // 不经编译期常量，taxonomy 参数化后仍成立）
+    let built_axes: Vec<String> = {
+        let mut q = con.prepare("SELECT DISTINCT axis FROM facet_labels ORDER BY axis")?;
+        q.query_map([], |r| r.get(0))?.collect::<Result<_, _>>()?
+    };
+    for ax in &built_axes {
         let mut q = con.prepare("SELECT label FROM facet_labels WHERE axis=? ORDER BY label")?;
         let labs: Vec<String> = q
             .query_map([ax], |r| r.get(0))?
@@ -493,7 +516,7 @@ fn render_index(con: &Connection, wiki_dir: &Path) -> Result<()> {
     Ok(())
 }
 
-fn report(con: &Connection) -> Result<()> {
+fn report(con: &Connection, tax: &facets::Taxonomy) -> Result<()> {
     let (n, nc): (i64, i64) = con.query_row(
         "SELECT (SELECT COUNT(*) FROM docs),(SELECT COUNT(*) FROM chunks)",
         [], |r| Ok((r.get(0)?, r.get(1)?)))?;
@@ -513,7 +536,8 @@ fn report(con: &Connection) -> Result<()> {
                       in/chunk={:.0}", ti as f64 / nc.max(1) as f64);
         }
     }
-    let cov: Vec<String> = facets::axes()
+    let cov: Vec<String> = tax
+        .axes()
         .map(|ax| {
             let c: i64 = con.query_row(
                 "SELECT COUNT(DISTINCT doc_id) FROM doc_facet \
@@ -548,7 +572,7 @@ fn report(con: &Connection) -> Result<()> {
     }
     let mut sigs: std::collections::HashMap<String, i64> = Default::default();
     for probs in per_doc.values() {
-        *sigs.entry(format!("{:?}", facets::facet_signature(probs, 0.7)))
+        *sigs.entry(format!("{:?}", tax.facet_signature(probs, 0.7)))
             .or_insert(0) += 1;
     }
     println!("facet signatures @0.7: {} distinct / {} docs; top cell={}",

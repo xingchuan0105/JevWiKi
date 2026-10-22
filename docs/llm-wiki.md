@@ -96,7 +96,16 @@ subject 轴 person 0.92 ∧ event 0.96 同真，choice 归一会压成 0.65/0.35
 `doc_facet` 是按 doc 取 `MAX(p)` 的**派生聚合**（重算于 facet 阶段
 末，供 d: 档案与标签页成员列展示），不再是独立判定产物。
 
-**六轴标签集（闭集，规格锁定）**——34 条 noul/chunk、1 调打完：
+**分面体系（闭集，数据文件参数化）**——轴集/标签/描述来自体系文件
+`data/facets/*.json`（`{name, version, axes:[{name, labels:[{label,
+description}]}]}`），非编译期常量。默认 `default.json`（六轴 34 标签，
+`default@v1`）随二进制内嵌；`--taxonomy <path>` / `JEVWIKI_TAXONOMY`
+换外部体系（CPQ 等技术语料须换轴集）。store 的 `kv.taxonomy` 记录
+构建所用 `name@version`：构建与查询须同体系，不一致即拒绝——
+facet 行随体系语义，混用即脏数据；换体系须清库重建。
+每 chunk noul 条数 = `taxonomy.n_labels()`，1 调打完。
+
+默认体系 `default@v1`（六轴 34 标签，语义与历史编译期常量逐字一致）：
 
 | axis | 通用问题 | 标签集 |
 |---|---|---|

@@ -1,6 +1,7 @@
 //! rmcp adapter — thin JSON-RPC translation over `navigate`/`session`.
 //! stdio transport; one process = one client = one Session.
 //! No stdout writes on this path: protocol owns the fd.
+use crate::facets;
 use crate::jev::HttpJev;
 use crate::navigate::{self, json_out};
 use crate::session::Session;
@@ -58,6 +59,7 @@ pub struct WikiServer {
     conn: Arc<Mutex<Connection>>, // never held across an await
     session: Arc<Mutex<Session>>,
     jev: Arc<HttpJev>,
+    tax: Arc<facets::Taxonomy>,
     stale: bool,
     index_md: PathBuf,
     log_md: PathBuf,
@@ -70,11 +72,13 @@ impl WikiServer {
         jev_key: String,
         stale: bool,
         wiki_dir: PathBuf,
+        tax: facets::Taxonomy,
     ) -> Self {
         Self {
             conn: Arc::new(Mutex::new(conn)),
             session: Arc::new(Mutex::new(Session::default())),
             jev: Arc::new(HttpJev::new(jev_key)),
+            tax: Arc::new(tax),
             stale,
             index_md: wiki_dir.join("index.md"),
             log_md: wiki_dir.join("log.md"),
@@ -222,13 +226,13 @@ impl WikiServer {
         let args = json!({"question": a.question, "theta": theta, "limit": limit});
         let v = match tokio::time::timeout(
             op_wall(),
-            navigate::route_query_probs(&*self.jev, &a.question),
+            navigate::route_query_probs(&*self.jev, &a.question, &self.tax),
         )
         .await
         {
             Ok(Ok(qprobs)) => {
                 let con = self.conn.lock().unwrap();
-                navigate::route_score(&con, &a.question, &qprobs, theta, limit)
+                navigate::route_score(&con, &a.question, &qprobs, theta, limit, &self.tax)
                     .map_err(int_err)?
             }
             Ok(Err(e)) => return Err(int_err(e)),
